@@ -9,7 +9,7 @@
 - .gitignore: Node
 - License: MIT License
 - Homepage: https://patente.ar/api-deuda-patente
-- Description: Ejemplos de integracion para consultar deuda de patente por dominio con la API de patente.ar.
+- Description: API de deuda de patente por dominio para flotas, seguros, gestorias y operaciones vehiculares en Argentina.
 
 ## Topics
 
@@ -36,7 +36,7 @@ api, argentina, patente, deuda, arba, agip, webhooks, openapi
 ```bash
 GH_TOKEN="$(security find-generic-password -a patente-ar -s codex-github:doc-apis-github -w)"
 gh repo edit patente-ar/api-deuda-patente-argentina \
-  --description "Ejemplos de integracion para consultar deuda de patente por dominio con la API de patente.ar." \
+  --description "API de deuda de patente por dominio para flotas, seguros, gestorias y operaciones vehiculares en Argentina." \
   --homepage "https://patente.ar/api-deuda-patente" \
   --enable-issues=true
 gh repo edit patente-ar/api-deuda-patente-argentina --add-topic "api,argentina,patente,deuda,arba,agip,webhooks,openapi"
