@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: API de deuda de patente en Argentina
-  version: 1.0.0
+  version: 3.0.0
   description: Ejemplos publicos para integrar API de deuda de patente en Argentina con patente.ar.
 servers:
   - url: https://api.patente.ar
@@ -9,18 +9,18 @@ paths:
   /v1/consultas:
     post:
       summary: Crear consulta patente_deuda
-      description: El producto queda determinado por la API key emitida para patente_deuda.
+      description: El producto queda determinado por la API key emitida para patente_deuda. Body JSON de hasta 1 MiB (1048576 bytes).
       operationId: createConsultapatentedeuda
       security:
         - bearerAuth: []
       parameters:
         - name: Idempotency-Key
           in: header
-          required: false
+          required: true
           schema:
             type: string
             maxLength: 160
-          description: Clave opcional para evitar duplicados en reintentos.
+          description: Obligatoria. Conservar la misma clave y payload en cada reintento, incluido HTTP 503.
         - name: x-token
           in: header
           required: false
@@ -34,7 +34,26 @@ paths:
           application/json:
             schema:
               type: object
-              additionalProperties: true
+              additionalProperties: false
+              required: [patente, jurisdiccion]
+              properties:
+                patente:
+                  description: Hasta 1500 identificadores unicos despues de normalizar y deduplicar. Se admiten mas de 1500 valores repetidos mientras el JSON no supere 1 MiB.
+                  oneOf:
+                    - type: string
+                    - type: array
+                      minItems: 1
+                      items:
+                        type: string
+                jurisdiccion:
+                  description: Opciones publicadas para el producto.
+                  oneOf:
+                    - type: string
+                    - type: array
+                      minItems: 1
+                      maxItems: 100
+                      items:
+                        type: string
             examples:
               default:
                 value:
@@ -54,16 +73,86 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AcceptedResponse"
-        "200":
-          description: Resultado inmediato cuando el proveedor responde en linea.
+              example:
+                {
+                  "status": "accepted",
+                  "requestId": "req_01HZX...",
+                  "executionUnits": 2
+                }
         "401":
           description: Authorization Bearer requerido o invalido.
         "402":
           description: Creditos insuficientes.
-        "422":
-          description: Payload invalido.
+        "400":
+          description: Payload invalido, Idempotency-Key ausente o mas de 1500 identificadores.
+        "409":
+          description: Idempotency-Key existente con otro payload o x-token.
+        "503":
+          description: PROVIDER_ACCEPTANCE_UNKNOWN, PROVIDER_ACCEPTANCE_EXPIRED o PROVIDER_IDENTITY_CONFLICT. Conservar la misma clave; no se redispara al proveedor. EXPIRED y IDENTITY_CONFLICT no admiten retry automatico.
+          headers:
+            Retry-After:
+              description: Presente solo para PROVIDER_ACCEPTANCE_UNKNOWN. Esperar 5 segundos y conservar clave y payload.
+              schema:
+                type: integer
+                const: 5
         "429":
           description: Rate limit.
+  /v1/consultas/{requestId}:
+    get:
+      summary: Consultar estado de una consulta
+      description: Mismo envelope final que el webhook. Mientras procesa, status es processing y results es null. Requiere la misma API key; requests historicos conservan su contrato original.
+      operationId: getConsultaStatuspatentedeuda
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 160
+      responses:
+        "200":
+          description: Estado actual o terminal de la consulta.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicRequestStatus"
+        "401":
+          description: Authorization Bearer requerido o invalido.
+        "404":
+          description: Request inexistente o creado por otra API key.
+        "429":
+          description: Rate limit.
+webhooks:
+  finalResult:
+    post:
+      summary: Resultado final de la consulta
+      description: patente.ar envia este POST al webhook configurado para la API key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinalWebhook"
+            example:
+                {
+                  "api": "patente_deuda",
+                  "requestId": "req_01HZX...",
+                  "timestamp": "2026-09-18T12:05:00.000Z",
+                  "status": "completed",
+                  "results": {
+                    "csv": "https://drive.patente.ar/patente_deuda/req_01HZX/result.csv",
+                    "xlsx": null,
+                    "error": null,
+                    "zips": [],
+                    "credits_used": 1,
+                    "credits_left": 148
+                  }
+                }
+      responses:
+        "200":
+          description: Webhook recibido.
 components:
   securitySchemes:
     bearerAuth:
@@ -72,18 +161,91 @@ components:
   schemas:
     AcceptedResponse:
       type: object
-      required: [code, status, requestId, timestamp]
+      additionalProperties: false
+      required: [status, requestId, executionUnits]
       properties:
-        code:
-          type: integer
-          example: 202
         status:
           type: string
-          example: accepted
-        message:
+          const: accepted
+        requestId:
           type: string
+          description: ID real devuelto por el proveedor para toda la consulta.
+        executionUnits:
+          type: integer
+          minimum: 0
+          description: Unidades de ejecucion del lote, no cantidad de creditos.
+    FinalWebhook:
+      type: object
+      additionalProperties: false
+      required: [api, requestId, timestamp, status, results]
+      properties:
+        api:
+          type: string
+          const: "patente_deuda"
+          description: Slug canonico del producto asociado a la API key.
         requestId:
           type: string
         timestamp:
           type: string
           format: date-time
+        status:
+          type: string
+          enum: [completed, failed]
+        results:
+          $ref: "#/components/schemas/FinalWebhookResults"
+        providerStatus:
+          type: string
+          enum: [ok, partial, error]
+        error:
+          type: object
+          properties:
+            code:
+              type: [string, "null"]
+            message:
+              type: [string, "null"]
+    FinalWebhookResults:
+      type: object
+      additionalProperties: false
+      required: [csv, xlsx, error, zips, credits_used, credits_left]
+      properties:
+        csv:
+          type: [string, "null"]
+          format: uri
+        xlsx:
+          type: [string, "null"]
+          format: uri
+        error:
+          type: [string, "null"]
+          format: uri
+        zips:
+          type: array
+          description: Todas las URLs originales, en su orden original.
+          items:
+            type: string
+            format: uri
+        credits_used:
+          type: number
+          minimum: 0
+        credits_left:
+          type: [number, "null"]
+          minimum: 0
+    PublicRequestStatus:
+      oneOf:
+        - $ref: "#/components/schemas/FinalWebhook"
+        - type: object
+          additionalProperties: false
+          required: [api, requestId, timestamp, status, results]
+          properties:
+            api:
+              type: string
+              const: "patente_deuda"
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            status:
+              type: string
+              const: processing
+            results:
+              type: "null"
